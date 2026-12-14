@@ -11,6 +11,9 @@
  * Deshalb arbeitet die Logik ausschließlich mit Zeichenketten.
  */
 
+// Automatik beim Senden: erst nach erfolgreichem Verlaufstest einschalten.
+var ENABLE_ON_SEND = false;
+
 var PHOTARGO = {
   fontFamily: "Aptos, Calibri, Arial, Helvetica, sans-serif",
   fontSize: "11pt",
@@ -25,16 +28,16 @@ var PHOTARGO = {
 // Es zählt immer der früheste Treffer.
 var PROTECTED_START_PATTERNS = [
   // Neues Outlook / Outlook im Web
-  /<div[^>]*\bid\s*=\s*["']?appendonsend\b/i,
-  /<div[^>]*\bid\s*=\s*["']?mail-editor-reference-message-container\b/i,
-  /<div[^>]*\bid\s*=\s*["']?divRplyFwdMsg\b/i,
-  /<div[^>]*\bid\s*=\s*["']?(x_)?Signature\b/i,
+  /<div[^>]*\bid\s*=\s*["']?(x_)*appendonsend\b/i,
+  /<div[^>]*\bid\s*=\s*["']?(x_)*mail-editor-reference-message-container\b/i,
+  /<div[^>]*\bid\s*=\s*["']?(x_)*divRplyFwdMsg\b/i,
+  /<div[^>]*\bid\s*=\s*["']?(x_)*Signature\b/i,
   // Klassisches Outlook (Word-Editor): Trennlinie über "Von:/From:"
   /<div[^>]*border-top\s*:\s*solid\s+#(E1E1E1|B5C4DF)/i,
   /<a\s+name\s*=\s*["']?_MailAutoSig/i,
   /<a\s+name\s*=\s*["']?_MailOriginal/i,
   // Outlook für Mac
-  /<div[^>]*\bid\s*=\s*["']?OLK_SRC_BODY_SECTION/i,
+  /<div[^>]*\bid\s*=\s*["']?(x_)*OLK_SRC_BODY_SECTION/i,
   // Gmail, Apple Mail, Thunderbird u. a.
   /<div[^>]*class\s*=\s*["']?[^"'>]*\bgmail_quote\b/i,
   /<div[^>]*class\s*=\s*["']?[^"'>]*\bmoz-cite-prefix\b/i,
@@ -201,8 +204,88 @@ function photargoFormatHtml(html) {
   return {
     html: prefix + formatted + protectedPart + suffix,
     changed: true,
+    protectedStart: cut === -1 ? -1 : prefix.length + formatted.length,
     reason: cut === -1 ? "ganze Mail (kein Verlauf)" : "nur neuer Text oberhalb von Verlauf/Signatur",
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* 3b. Signatur und Verlauf gegen Outlooks "Normalisierung" schützen    */
+/* ------------------------------------------------------------------ */
+/*
+ * Schreibt ein Add-in den Mailtext zurück, gibt das neue Outlook jedem
+ * Absatz ohne eigene Farbe/Schrift/Größe die Standardformatierung –
+ * geerbte Farben (z. B. graue Signaturzeilen) gehen dadurch verloren.
+ * Deshalb wird hier für jedes Element im geschützten Teil die aktuell
+ * SICHTBARE Formatierung berechnet und fest eingetragen. Optisch ändert
+ * sich dadurch nichts, Outlook findet aber nichts mehr zum Überschreiben.
+ * Benötigt einen Browser (neues Outlook / Web). Ohne Browser: unverändert.
+ */
+var STAMP_TAGS = { DIV: 1, P: 1, LI: 1, SPAN: 1, FONT: 1, H1: 1, H2: 1, H3: 1, H4: 1, H5: 1, H6: 1, BLOCKQUOTE: 1, PRE: 1 };
+var SENTINEL = { family: "ptg-sentinel-font", sizePx: "17.13px", color: "rgb(1, 2, 3)" };
+var CUT_MARKER_ID = "ptg-cut-marker-7f3a";
+
+function pxToPt(px) {
+  var n = parseFloat(px);
+  if (isNaN(n)) return null;
+  return (Math.round(n * 0.75 * 2) / 2) + "pt";
+}
+
+function stabilizeProtected(html, protectedStart) {
+  if (typeof document === "undefined" || protectedStart < 0) return html;
+  var frame = null;
+  try {
+    var marked = html.substring(0, protectedStart) + '<span id="' + CUT_MARKER_ID + '"></span>' + html.substring(protectedStart);
+    // Keine Bilder/Skripte laden, Grundwerte als "Erkennungszeichen" setzen
+    var guard =
+      '<meta id="ptg-csp" http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'">' +
+      '<style id="ptg-sentinel">html{font-family:"' + SENTINEL.family + '";font-size:' + SENTINEL.sizePx + ';color:' + SENTINEL.color + '}</style>';
+    if (/<head\b[^>]*>/i.test(marked)) marked = marked.replace(/<head\b[^>]*>/i, function (m) { return m + guard; });
+    else marked = guard + marked;
+
+    frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-same-origin");
+    frame.style.cssText = "position:absolute;left:-10000px;top:0;width:900px;height:700px;visibility:hidden;";
+    document.body.appendChild(frame);
+    var doc = frame.contentDocument;
+    doc.open(); doc.write(marked); doc.close();
+
+    var marker = doc.getElementById(CUT_MARKER_ID);
+    if (!marker) { frame.remove(); return html; }
+    var win = frame.contentWindow;
+    var all = doc.body ? doc.body.getElementsByTagName("*") : [];
+    var targets = [];
+    for (var i = 0; i < all.length; i++) {
+      var el = all[i];
+      if (!STAMP_TAGS[el.tagName]) continue;
+      // nur Elemente NACH der Markierung, keine umschließenden Container
+      if (!(marker.compareDocumentPosition(el) & 4)) continue; // 4 = FOLLOWING
+      if (el.contains(marker)) continue;
+      targets.push(el);
+    }
+    // erst alle Werte berechnen, dann schreiben (sonst beeinflussen sich die Elemente)
+    var computed = targets.map(function (el) {
+      var cs = win.getComputedStyle(el);
+      return { family: cs.fontFamily, size: cs.fontSize, color: cs.color };
+    });
+    for (var j = 0; j < targets.length; j++) {
+      var t = targets[j], c = computed[j];
+      if (!t.style.fontFamily && c.family && c.family.indexOf(SENTINEL.family) === -1) t.style.fontFamily = c.family;
+      if (!t.style.fontSize && c.size && c.size !== SENTINEL.sizePx) {
+        var pt = pxToPt(c.size); if (pt) t.style.fontSize = pt;
+      }
+      if (!t.style.color && c.color && c.color !== SENTINEL.color) t.style.color = c.color;
+    }
+    marker.parentNode.removeChild(marker);
+    var g1 = doc.getElementById("ptg-csp"); if (g1) g1.parentNode.removeChild(g1);
+    var g2 = doc.getElementById("ptg-sentinel"); if (g2) g2.parentNode.removeChild(g2);
+    var out = doc.documentElement.outerHTML;
+    frame.remove();
+    return out;
+  } catch (e) {
+    if (frame) try { frame.remove(); } catch (e2) {}
+    return null; // Fehler: lieber gar nicht zurückschreiben
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -227,7 +310,15 @@ function applyToCurrentItem(done) {
         done(false, result.reason);
         return;
       }
-      item.body.setAsync(result.html, { coercionType: Office.CoercionType.Html }, function (setResult) {
+      var newHtml = result.html;
+      if (result.protectedStart >= 0) {
+        newHtml = stabilizeProtected(result.html, result.protectedStart);
+        if (newHtml === null) {
+          done(false, "Schutz von Signatur/Verlauf fehlgeschlagen – nichts geändert");
+          return;
+        }
+      }
+      item.body.setAsync(newHtml, { coercionType: Office.CoercionType.Html }, function (setResult) {
         if (setResult.status !== Office.AsyncResultStatus.Succeeded) {
           done(false, "Text konnte nicht gesetzt werden");
           return;
@@ -244,8 +335,12 @@ function onMessageSendHandler(event) {
   var finished = false;
   function finish() { if (!finished) { finished = true; event.completed({ allowEvent: true }); } }
   setTimeout(finish, 8000); // Absicherung: nie länger als 8 Sekunden warten
-  // VORLAEUFIG DEAKTIVIERT (14.12.2026): Outlook veraendert beim Zurueckschreiben die Signaturfarben.
-  finish();
+  if (!ENABLE_ON_SEND) { finish(); return; }
+  try {
+    applyToCurrentItem(finish);
+  } catch (e) {
+    finish();
+  }
 }
 
 // Button "Photargo-Format" (zum Testen oder als Plan B)
@@ -279,5 +374,5 @@ if (typeof Office !== "undefined") {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { photargoFormatHtml: photargoFormatHtml, findProtectedStart: findProtectedStart };
+  module.exports = { photargoFormatHtml: photargoFormatHtml, findProtectedStart: findProtectedStart, stabilizeProtected: stabilizeProtected };
 }
