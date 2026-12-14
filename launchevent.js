@@ -240,18 +240,22 @@ function applyToCurrentItem(done) {
 
 // Automatisch beim Senden
 function onMessageSendHandler(event) {
+  // Senden immer erlauben – das Add-in soll nie eine Mail blockieren.
+  var finished = false;
+  function finish() { if (!finished) { finished = true; event.completed({ allowEvent: true }); } }
+  setTimeout(finish, 8000); // Absicherung: nie länger als 8 Sekunden warten
   try {
-    applyToCurrentItem(function () {
-      // Senden immer erlauben – das Add-in soll nie eine Mail blockieren.
-      event.completed({ allowEvent: true });
-    });
+    applyToCurrentItem(finish);
   } catch (e) {
-    event.completed({ allowEvent: true });
+    finish();
   }
 }
 
 // Button "Photargo-Format" (zum Testen oder als Plan B)
 function formatNow(event) {
+  var finished = false;
+  function finish() { if (!finished) { finished = true; event.completed(); } }
+  setTimeout(finish, 10000); // Absicherung gegen Hängen
   try {
     applyToCurrentItem(function (changed, reason) {
       var item = Office.context.mailbox.item;
@@ -261,16 +265,20 @@ function formatNow(event) {
         message: msg.substring(0, 150),
         icon: "Icon.16x16",
         persistent: false,
-      }, function () { event.completed(); });
+      }, finish);
     });
   } catch (e) {
-    event.completed();
+    finish();
   }
 }
 
-if (typeof Office !== "undefined" && Office.actions) {
-  Office.actions.associate("onMessageSendHandler", onMessageSendHandler);
-  Office.actions.associate("formatNow", formatNow);
+if (typeof Office !== "undefined") {
+  // Neues Outlook / Web: ohne onReady startet das Add-in nicht.
+  if (Office.onReady) Office.onReady(function () {});
+  if (Office.actions) {
+    Office.actions.associate("onMessageSendHandler", onMessageSendHandler);
+    Office.actions.associate("formatNow", formatNow);
+  }
 }
 
 if (typeof module !== "undefined" && module.exports) {
