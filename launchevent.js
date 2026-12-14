@@ -244,11 +244,8 @@ function onMessageSendHandler(event) {
   var finished = false;
   function finish() { if (!finished) { finished = true; event.completed({ allowEvent: true }); } }
   setTimeout(finish, 8000); // Absicherung: nie länger als 8 Sekunden warten
-  try {
-    applyToCurrentItem(finish);
-  } catch (e) {
-    finish();
-  }
+  // VORLAEUFIG DEAKTIVIERT (14.12.2026): Outlook veraendert beim Zurueckschreiben die Signaturfarben.
+  finish();
 }
 
 // Button "Photargo-Format" (zum Testen oder als Plan B)
