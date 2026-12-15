@@ -12,7 +12,7 @@
  */
 
 // Automatik beim Senden: erst nach erfolgreichem Verlaufstest einschalten.
-var ENABLE_ON_SEND = false;
+var ENABLE_ON_SEND = true;
 
 var PHOTARGO = {
   fontFamily: "Aptos, Calibri, Arial, Helvetica, sans-serif",
