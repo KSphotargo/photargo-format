@@ -270,11 +270,15 @@ function stabilizeProtected(html, protectedStart) {
     });
     for (var j = 0; j < targets.length; j++) {
       var t = targets[j], c = computed[j];
-      if (!t.style.fontFamily && c.family && c.family.indexOf(SENTINEL.family) === -1) t.style.fontFamily = c.family;
-      if (!t.style.fontSize && c.size && c.size !== SENTINEL.sizePx) {
-        var pt = pxToPt(c.size); if (pt) t.style.fontSize = pt;
+      // Ohne jede Formatierung ("Erkennungszeichen" geerbt): als "inherit" markieren,
+      // damit Outlook keine Standardschrift aufdrückt und der Empfänger weiter
+      // seine eigene Ersatzschrift sieht.
+      if (!t.style.fontFamily && c.family) t.style.fontFamily = c.family.indexOf(SENTINEL.family) === -1 ? c.family : "inherit";
+      if (!t.style.fontSize && c.size) {
+        if (c.size === SENTINEL.sizePx) t.style.fontSize = "inherit";
+        else { var pt = pxToPt(c.size); if (pt) t.style.fontSize = pt; }
       }
-      if (!t.style.color && c.color && c.color !== SENTINEL.color) t.style.color = c.color;
+      if (!t.style.color && c.color) t.style.color = c.color !== SENTINEL.color ? c.color : "inherit";
     }
     marker.parentNode.removeChild(marker);
     var g1 = doc.getElementById("ptg-csp"); if (g1) g1.parentNode.removeChild(g1);
